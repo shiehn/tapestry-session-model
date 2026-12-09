@@ -10,3 +10,5 @@ Tapestry is pre-1.0: a minor release may change the public API. Each such change
   trash and garbage collection, append-only logs, a writer lock, export, and healing on open. The on-disk format is
   documented in `crates/tapestry-store/FORMAT.md`.
 - A simulated file system with power cuts, a full disk and failed flushes at every step, used by the crash tests.
+- A real-disk kill test (`tests/kill_real.rs`, ignored by default): a writer process killed at random while it commits, and
+  every reopen whole at the old or the new commit.
