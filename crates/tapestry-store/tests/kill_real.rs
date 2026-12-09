@@ -222,5 +222,11 @@ fn a_killed_writer_always_reopens_old_or_new_whole() {
          flight; {commits} commits acknowledged",
         began.elapsed().as_secs_f64()
     );
+    // A writer that fails on its own before committing anything would
+    // otherwise pass every round unseen.
+    assert!(
+        commits > 0 && at_old + at_new > 0,
+        "no commit was ever acknowledged: the writer fails before committing"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

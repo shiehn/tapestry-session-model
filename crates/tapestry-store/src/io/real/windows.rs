@@ -321,7 +321,11 @@ fn rename_posix(from: &Path, to: &Path) -> io::Result<()> {
         .ok_or_else(|| invalid("target path too long"))?;
     let name_bytes_u32 = u32::try_from(name_bytes).map_err(|_| invalid("target path too long"))?;
     let header = offset_of!(FileRenameInfo, file_name);
-    let total = (header + name_bytes).max(size_of::<FileRenameInfo>());
+    // The size passed includes a terminating NUL after the name, which the
+    // zeroed buffer supplies. `FileNameLength` excludes it. Without it the
+    // system can read past the name: on NTFS a rename then created targets
+    // named after the path plus stray bytes, depending on the path's length.
+    let total = (header + name_bytes + 2).max(size_of::<FileRenameInfo>());
     let total_u32 = u32::try_from(total).map_err(|_| invalid("target path too long"))?;
     let mut buf: Vec<u64> = vec![0; total.div_ceil(8)];
     let base = buf.as_mut_ptr().cast::<u8>();
@@ -335,7 +339,8 @@ fn rename_posix(from: &Path, to: &Path) -> io::Result<()> {
     //   are written through raw place projections, so no reference to the
     //   buffer is created.
     // - The name is copied to `base + header`: `target.len()` UTF-16 units,
-    //   ending at `header + name_bytes`, which is at most `total`.
+    //   ending at `header + name_bytes`, which is less than `total`; the two
+    //   bytes after it stay zero, the terminating NUL.
     // - `header` is even, so the destination is aligned for `u16`.
     // - `target` is a separate allocation, so the copy does not overlap.
     // - All pointers derive from `buf.as_mut_ptr()`, so they carry
