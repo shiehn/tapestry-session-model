@@ -131,11 +131,17 @@ pub(crate) const XATTR_PREFIXES: &[&str] = &[
     "com.dropbox.",
 ];
 
+/// Attributes under those prefixes that say the opposite: the folder is
+/// excluded from sync (`com.apple.fileprovider.ignore#P`, which macOS sets on
+/// a folder the user keeps out of iCloud, and Cargo on its build folders).
+#[cfg(all(feature = "real-io", unix))]
+pub(crate) const XATTR_EXCLUSIONS: &[&str] = &["com.apple.fileprovider.ignore#P"];
+
 /// Whether an extended attribute name marks a sync folder.
 #[cfg(all(feature = "real-io", unix))]
 pub(crate) fn is_marker_xattr(name: &str) -> bool {
     let name = name.strip_prefix("user.").unwrap_or(name);
-    XATTR_PREFIXES.iter().any(|p| name.starts_with(p))
+    !XATTR_EXCLUSIONS.contains(&name) && XATTR_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
 #[cfg(test)]
@@ -220,5 +226,11 @@ mod tests {
         assert!(is_marker_xattr("com.apple.fileprovider.fpfs#P"));
         assert!(is_marker_xattr("user.com.dropbox.attributes"));
         assert!(!is_marker_xattr("com.apple.quarantine"));
+        // Excluded from sync: not a sync folder, under either spelling.
+        assert!(!is_marker_xattr("com.apple.fileprovider.ignore#P"));
+        assert!(!is_marker_xattr("user.com.apple.fileprovider.ignore#P"));
+        // The rest of that family still marks one.
+        assert!(is_marker_xattr("com.apple.fileprovider.ignore"));
+        assert!(is_marker_xattr("com.apple.fileprovider.dir#N"));
     }
 }
