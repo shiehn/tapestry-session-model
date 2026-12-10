@@ -95,6 +95,32 @@ pub struct SimConfig {
     pub host_name: String,
     /// The device number used in identities.
     pub device: u64,
+    /// Which names the volume accepts for new entries.
+    pub name_rules: NameRules,
+}
+
+/// Which names a simulated volume accepts when an entry is created,
+/// renamed to or linked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NameRules {
+    /// Any name except an empty one, `.` and `..`, as on macOS and Linux.
+    #[default]
+    Posix,
+    /// Also refuses what Windows refuses, as documented in Microsoft's
+    /// "Naming Files, Paths, and Namespaces":
+    /// - the characters `< > : " / \ | ? *` and the control characters
+    ///   0 to 31;
+    /// - the device names `CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9`,
+    ///   `LPT0` to `LPT9`, and `COM` or `LPT` followed by a superscript
+    ///   digit, in any case, alone or followed by an extension;
+    /// - a name ending in a space or a period;
+    /// - a name longer than 255 UTF-16 code units.
+    ///
+    /// The refusal is `ErrorKind::InvalidFilename`, which is how Rust
+    /// reports the Windows error `ERROR_INVALID_NAME` (123). Folders stay
+    /// case-sensitive: only the names are checked.
+    Windows,
 }
 
 impl Default for SimConfig {
@@ -109,6 +135,7 @@ impl Default for SimConfig {
             start_time_ms: 1_700_000_000_000,
             host_name: "sim-host".to_owned(),
             device: 0x5157,
+            name_rules: NameRules::Posix,
         }
     }
 }
@@ -1005,6 +1032,44 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::ResourceBusy);
         assert!(io.rename(&RawPath::from("b"), &RawPath::from("c")).is_ok());
+    }
+
+    #[test]
+    fn windows_rules_refuse_bad_names_on_create_rename_link_and_mkdir() {
+        let io = SimIo::new(SimConfig {
+            name_rules: NameRules::Windows,
+            ..SimConfig::default()
+        });
+        let bad = io::ErrorKind::InvalidFilename;
+        assert_eq!(
+            io.create_new(&RawPath::from("CON")).err().map(|e| e.kind()),
+            Some(bad)
+        );
+        assert_eq!(
+            io.create_dir(&RawPath::from("dir.")).unwrap_err().kind(),
+            bad
+        );
+        drop(io.create_new(&RawPath::from("a")).unwrap());
+        assert_eq!(
+            io.rename(&RawPath::from("a"), &RawPath::from("a:b"))
+                .unwrap_err()
+                .kind(),
+            bad
+        );
+        assert_eq!(
+            io.link(&RawPath::from("a"), &RawPath::from("nul.txt"))
+                .unwrap_err()
+                .kind(),
+            bad
+        );
+        io.rename(&RawPath::from("a"), &RawPath::from("b.json"))
+            .unwrap();
+
+        let posix = SimIo::default();
+        drop(posix.create_new(&RawPath::from("CON")).unwrap());
+        posix
+            .rename(&RawPath::from("CON"), &RawPath::from("a:b"))
+            .unwrap();
     }
 
     #[test]

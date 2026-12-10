@@ -6,7 +6,7 @@ use std::io;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::{Fault, Op, SimConfig};
+use super::{Fault, NameRules, Op, SimConfig};
 use crate::io::{Identity, Meta, RawPath};
 
 /// An inode number.
@@ -431,6 +431,57 @@ impl Faults {
     }
 }
 
+/// Refuses `name` for a new entry if the volume's rules forbid it.
+fn check_new_name(rules: NameRules, name: &[u8]) -> io::Result<()> {
+    match rules {
+        NameRules::Posix => Ok(()),
+        NameRules::Windows => match windows_name_problem(name) {
+            None => Ok(()),
+            Some(why) => Err(error(io::ErrorKind::InvalidFilename, why)),
+        },
+    }
+}
+
+/// Why Windows would refuse `name` as one path component, if it would.
+///
+/// `name` is WTF-8, as a `RawPath` component is.
+pub(crate) fn windows_name_problem(name: &[u8]) -> Option<&'static str> {
+    let text = String::from_utf8_lossy(name);
+    if text.encode_utf16().count() > 255 {
+        return Some("name longer than 255 UTF-16 code units");
+    }
+    if name.iter().any(|&b| b < 32 || b"<>:\"/\\|?*".contains(&b)) {
+        return Some("character Windows refuses in a name");
+    }
+    if matches!(name.last(), Some(b' ' | b'.')) {
+        return Some("name ends in a space or a period");
+    }
+    let stem = text.split('.').next().unwrap_or("");
+    if is_device_name(stem) {
+        return Some("reserved device name");
+    }
+    None
+}
+
+/// Whether `stem`, a name up to its first period, is a Windows device name.
+fn is_device_name(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let Some(rest) = upper
+        .strip_prefix("COM")
+        .or_else(|| upper.strip_prefix("LPT"))
+    else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+    )
+}
+
 /// Everything behind a `SimIo`.
 pub(crate) struct SimFs {
     /// The volume's behaviour.
@@ -564,6 +615,7 @@ impl SimFs {
     /// Creates a file or folder at `p`.
     pub(crate) fn create(&mut self, p: &RawPath, is_dir: bool) -> io::Result<Ino> {
         let (dir, name) = self.live.resolve_parent(p)?;
+        check_new_name(self.cfg.name_rules, &name)?;
         if self.live.lookup(dir, &name).is_some() {
             return Err(error(io::ErrorKind::AlreadyExists, "name already exists"));
         }
@@ -615,6 +667,7 @@ impl SimFs {
             ));
         }
         let (to_dir, to_name) = self.live.resolve_parent(to)?;
+        check_new_name(self.cfg.name_rules, &to_name)?;
         let replaces = match self.live.lookup(to_dir, &to_name) {
             Some(t) if self.live.dir(t).is_some() => {
                 return Err(error(
@@ -664,6 +717,7 @@ impl SimFs {
             ));
         }
         let (dir, name) = self.live.resolve_parent(new)?;
+        check_new_name(self.cfg.name_rules, &name)?;
         if self.live.lookup(dir, &name).is_some() {
             return Err(error(
                 io::ErrorKind::AlreadyExists,
@@ -858,6 +912,67 @@ mod tests {
         let f = t.alloc();
         t.write_range(f, 1, 0, b"x", 0);
         assert_eq!(t.pruned().nodes.len(), 1);
+    }
+
+    #[test]
+    fn windows_names_refused_and_accepted() {
+        for bad in [
+            "CON",
+            "con",
+            "Aux.json",
+            "NUL.tar.gz",
+            "com1",
+            "LPT9.txt",
+            "COM\u{b9}",
+            "lpt\u{b3}.x",
+            "a<b",
+            "a>b",
+            "a:b",
+            "a\"b",
+            "a\\b",
+            "a|b",
+            "a?b",
+            "a*b",
+            "a\u{1}b",
+            "end.",
+            "end ",
+        ] {
+            assert!(
+                windows_name_problem(bad.as_bytes()).is_some(),
+                "{bad:?} should be refused"
+            );
+        }
+        let long = "x".repeat(256);
+        assert!(windows_name_problem(long.as_bytes()).is_some());
+        let wide = "\u{1f3b5}".repeat(128); // 256 UTF-16 units, 512 bytes
+        assert!(windows_name_problem(wide.as_bytes()).is_some());
+        for good in [
+            "manifest.json",
+            "CONSOLE",
+            "con1",
+            "com10",
+            "LPT",
+            "a.b.c",
+            ".hidden",
+            "x".repeat(255).as_str(),
+            "\u{1f3b5}".repeat(127).as_str(),
+            "comé",
+            "temp~1",
+        ] {
+            assert_eq!(
+                windows_name_problem(good.as_bytes()),
+                None,
+                "{good:?} should pass"
+            );
+        }
+    }
+
+    #[test]
+    fn posix_rules_accept_what_windows_refuses() {
+        assert!(check_new_name(NameRules::Posix, b"CON").is_ok());
+        assert!(check_new_name(NameRules::Posix, b"a:b").is_ok());
+        let err = check_new_name(NameRules::Windows, b"a:b").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidFilename);
     }
 
     #[test]

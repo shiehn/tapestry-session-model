@@ -95,6 +95,18 @@ pub use windows::RealIo;
 use std::io;
 use std::path::Path;
 
+/// The size in bytes passed with a `FILE_RENAME_INFO` whose target is
+/// `units` UTF-16 code units long: the header up to the name, the name, and
+/// a terminating NUL, and never less than the structure itself.
+///
+/// `FileNameLength` excludes the NUL, but the size must include it, or the
+/// system can read past the name. `None` if the size overflows.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn rename_info_size(header: usize, struct_size: usize, units: usize) -> Option<usize> {
+    let name = units.checked_mul(2)?;
+    Some(header.checked_add(name)?.checked_add(2)?.max(struct_size))
+}
+
 use crate::io::SyncMarker;
 use crate::volume::{is_marker_entry, path_marker};
 
@@ -495,6 +507,38 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// On Windows the rename passes the target's length to the system, which
+    /// once let it read past the name at some path lengths. Renaming to every
+    /// name length over a wide range, each target must exist under exactly
+    /// its name, with nothing else beside it.
+    #[test]
+    fn renamed_targets_have_exactly_their_names_at_every_length() {
+        let dir = scratch("rename-lengths");
+        let io = RealIo::open(&dir, Access::ReadWrite, &VolumePolicy::default()).unwrap();
+        let mut f = io.create_new(&p("start")).unwrap();
+        f.write_all_at(0, b"x").unwrap();
+        drop(f);
+        let mut from = "start".to_owned();
+        for len in 1..=160 {
+            let to = format!("{}{}", "n".repeat(len - 1), len % 10);
+            io.rename(&p(&from), &p(&to)).unwrap();
+            let names: Vec<RawPath> = io
+                .list(&RawPath::root())
+                .unwrap()
+                .into_iter()
+                .map(|e| e.name)
+                .collect();
+            assert_eq!(
+                names,
+                vec![p(&to)],
+                "after renaming to a name of {len} characters"
+            );
+            from = to;
+        }
+        drop(io);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn real_io_smoke() {
         let dir = scratch("smoke");
@@ -587,5 +631,42 @@ mod tests {
 
         drop((io, other, ro));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod rename_size_tests {
+    use super::rename_info_size;
+
+    /// `FILE_RENAME_INFO` on 64-bit Windows: the name at offset 20, the
+    /// structure 24 bytes. On 32-bit: 12 and 16.
+    const LAYOUTS: [(usize, usize); 2] = [(20, 24), (12, 16)];
+
+    #[test]
+    fn the_size_always_counts_a_terminating_nul_after_the_name() {
+        for (header, size) in LAYOUTS {
+            for units in 0..=400 {
+                let total = rename_info_size(header, size, units).unwrap();
+                let end_of_name = header + 2 * units;
+                assert!(
+                    total >= end_of_name + 2,
+                    "units {units}: no room for the NUL"
+                );
+                assert_eq!(total, (end_of_name + 2).max(size), "units {units}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_name_still_passes_the_whole_structure() {
+        assert_eq!(rename_info_size(20, 24, 0), Some(24));
+        assert_eq!(rename_info_size(20, 24, 1), Some(24));
+        assert_eq!(rename_info_size(20, 24, 2), Some(26));
+    }
+
+    #[test]
+    fn an_overflowing_size_is_refused() {
+        assert_eq!(rename_info_size(20, 24, usize::MAX / 2 + 1), None);
+        assert_eq!(rename_info_size(usize::MAX - 1, 24, 0), None);
     }
 }

@@ -325,7 +325,8 @@ fn rename_posix(from: &Path, to: &Path) -> io::Result<()> {
     // zeroed buffer supplies. `FileNameLength` excludes it. Without it the
     // system can read past the name: on NTFS a rename then created targets
     // named after the path plus stray bytes, depending on the path's length.
-    let total = (header + name_bytes + 2).max(size_of::<FileRenameInfo>());
+    let total = super::rename_info_size(header, size_of::<FileRenameInfo>(), target.len())
+        .ok_or_else(|| invalid("target path too long"))?;
     let total_u32 = u32::try_from(total).map_err(|_| invalid("target path too long"))?;
     let mut buf: Vec<u64> = vec![0; total.div_ceil(8)];
     let base = buf.as_mut_ptr().cast::<u8>();
