@@ -192,6 +192,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tapestry-opfs"
+version = "0.1.0"
+dependencies = [
+ "tapestry-store",
+]
+
+[[package]]
 name = "tapestry-store"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,12 @@
+[package]
+name = "tapestry-opfs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Worker OPFS pooled-slab Io backend (opfs-sahpool pattern) for tapestry-store."
+
+[dependencies]
+tapestry-store = { path = "../tapestry-store" }
